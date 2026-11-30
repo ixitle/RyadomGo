@@ -365,13 +365,21 @@ const WORK_HOURS         = [10, 21];
   const badge = $('#badge');
   const mskHour = () => +new Intl.DateTimeFormat('en-GB',{hour:'numeric',hour12:false,timeZone:'Europe/Moscow'}).format(new Date()) % 24;
   const inHours = () => { const h = mskHour(); return h >= WORK_HOURS[0] && h < WORK_HOURS[1]; };
+  let paused = false;
   function renderBadge(){
     const open = inHours();
-    badge.classList.toggle('off', !(COURIERS_ONLINE && open));
-    $('#badgeText').textContent = !open ? `Сейчас нерабочее время - курьеры с ${WORK_HOURS[0]}:00`
+    badge.classList.toggle('off', paused || !(COURIERS_ONLINE && open));
+    $('#badgeText').textContent = paused ? 'Курьеры сейчас заняты - приём заявок приостановлен'
+      : !open ? `Сейчас нерабочее время - курьеры с ${WORK_HOURS[0]}:00`
       : COURIERS_ONLINE ? 'Курьеры на линии • Подача 10-15 мин' : 'Курьеры сейчас заняты • Принимаем заявки';
   }
   renderBadge(); setInterval(renderBadge, 60000);
+  const statusUrl = ORDER_API_URL ? ORDER_API_URL.replace(/\/api\/order\/?$/, '/api/status') : '';
+  async function pollStatus(){
+    if (!statusUrl) return;
+    try { const d = await (await fetch(statusUrl)).json(); paused = d.ok === true && d.open === false; } catch(e) {}
+    renderBadge();
+  }
   $('#bizLink').href = BUSINESS_TG_LINK;
 
   const hh = mskHour();
@@ -522,7 +530,9 @@ const WORK_HOURS         = [10, 21];
     const r = await post(ORDER_API_URL, order, {'Content-Type':'application/json'});
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok) return true;
-    throw httpErr(d.error || 'server ' + r.status, r.status, r.status === 429 ? 5 : 0);
+    const e = httpErr(d.error || 'server ' + r.status, r.status, r.status === 429 ? 5 : 0);
+    if (d.error === 'paused') { e.fatal = true; e.paused = true; }
+    throw e;
   }
   async function toTelegram(text){
     const r = await post(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {chat_id:TELEGRAM_CHAT_ID, text, parse_mode:'HTML', disable_web_page_preview:true}, {'Content-Type':'application/json'});
@@ -582,6 +592,7 @@ const WORK_HOURS         = [10, 21];
       return;
     }
     if ($('#hp').value) { openDone('RG-0000'); return; }
+    if (paused) return fail('Приём заявок временно приостановлен. Попробуйте позже.');
     if (!navigator.onLine) return fail('Нет подключения к интернету. Проверьте сеть и повторите.');
     try { if (Date.now() - (+localStorage.getItem('rg_last') || 0) < 60000) return fail('Заявка уже отправлена. Подождите минуту перед новой.'); } catch(e) {}
 
@@ -599,7 +610,7 @@ const WORK_HOURS         = [10, 21];
       $$('.invalid').forEach(el => el.classList.remove('invalid'));
       hints(); upd(); prefill(); progress();
     } catch (e) {
-      fail('Не удалось отправить заявку. Данные сохранены - нажмите кнопку ещё раз.');
+      fail(e && e.paused ? 'Приём заявок временно приостановлен. Попробуйте позже.' : 'Не удалось отправить заявку. Данные сохранены - нажмите кнопку ещё раз.');
     } finally {
       sending = false; go.disabled = false; go.classList.remove('load'); setBtn(shown);
     }
@@ -615,6 +626,7 @@ const WORK_HOURS         = [10, 21];
   });
 
   upd();
+  pollStatus(); setInterval(pollStatus, 60000);
 })();
 </script>
 </body>
