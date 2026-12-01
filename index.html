@@ -225,6 +225,14 @@ summary:hover{color:var(--brand-d)}
 .oid{cursor:pointer}
 .made{display:inline-block;margin-top:6px}
 .hb{display:inline-block;font-style:normal;color:#E2603A}
+.track{position:relative;margin-top:16px;padding:14px 44px 14px 16px;border-radius:16px;background:#fff;border:1.5px solid var(--brand);box-shadow:var(--shadow)}
+.track[hidden]{display:none}
+.track b{display:block;font-size:16px}
+.track p{margin-top:4px;color:var(--muted);font-size:14px}
+.track button{position:absolute;top:6px;right:6px;min-width:40px;min-height:40px;border:0;background:none;color:var(--muted);font-size:24px;cursor:pointer}
+.trb{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.trb:empty{display:none}
+.trb a{display:inline-flex;align-items:center;min-height:42px;padding:0 16px;border-radius:12px;background:linear-gradient(135deg,#FFC85C,#F5AF3C);color:#3A2512;font-weight:700;text-decoration:none}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -272,6 +280,7 @@ const WORK_HOURS         = [10, 21];
     <div class="ride" id="ride" aria-hidden="true"><svg viewBox="0 0 70 44"><g fill="none" stroke="#3A2512" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><g class="wh"><circle cx="14" cy="32" r="9"/><path d="M14 23v18M5 32h18"/></g><g class="wh"><circle cx="54" cy="32" r="9"/><path d="M54 23v18M45 32h18"/></g><path d="M14 32l14-14h14l12 14M28 18l6 14H14M42 18l-3-6h-6"/><circle cx="34" cy="7" r="3.5" fill="#3A2512"/><path d="M34 11l-5 8"/></g><rect x="13" y="7" width="15" height="12" rx="2" fill="#fff"/></svg></div>
   </header>
 
+  <div class="track" id="track" hidden><button type="button" id="trClose" aria-label="Закрыть">×</button><b id="trTitle"></b><p id="trText"></p><div class="trb" id="trBtns"></div></div>
   <form id="form" novalidate>
     <input type="text" id="hp" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
     <section class="card">
@@ -576,11 +585,61 @@ const WORK_HOURS         = [10, 21];
     $('#mp').textContent = (inHours()
       ? 'Ваш контакт открыт для курьера: он может позвонить или написать вам в любой момент. '
       : `Контакт уже передан курьерам. Они начнут работу с ${WORK_HOURS[0]}:00 и смогут позвонить или написать вам. `)
+      + (trackUrl ? 'Когда курьер возьмёт заказ, его контакты появятся на странице. ' : '')
       + 'Оплата переводится напрямую курьеру при получении.';
     $('#modal').classList.add('show');
   }
 
-  let sending = false, pendingId = null;
+  const trackUrl = ORDER_API_URL ? ORDER_API_URL.replace(/\/api\/order\/?$/, '/api/track') : '';
+  const TRACK_MS = 10000;
+  let trackTimer = null;
+  const newKey = () => {
+    try { const a = new Uint8Array(12); crypto.getRandomValues(a); return [...a].map(b => b.toString(16).padStart(2, '0')).join(''); }
+    catch(e) { return Array.from({length:24}, () => Math.floor(Math.random() * 16).toString(16)).join(''); }
+  };
+  const trackSave = v => { try { v ? localStorage.setItem('rg_track', JSON.stringify(v)) : localStorage.removeItem('rg_track'); } catch(e) {} };
+  const trackLoad = () => { try { const t = JSON.parse(localStorage.getItem('rg_track') || 'null'); return t && t.id && t.k && Date.now() - t.t < 6 * 3600e3 ? t : null; } catch(e) { return null; } };
+  function trackHide(){ clearTimeout(trackTimer); $('#track').hidden = true; trackSave(null); }
+  function trackShow(title, text, links){
+    $('#track').hidden = false;
+    $('#trTitle').textContent = title; $('#trText').textContent = text;
+    const box = $('#trBtns'); box.innerHTML = '';
+    (links || []).forEach(l => {
+      const a = document.createElement('a'); a.href = l.href; a.textContent = l.text;
+      if (l.href.startsWith('http')) { a.target = '_blank'; a.rel = 'noopener'; }
+      box.appendChild(a);
+    });
+  }
+  async function trackOnce(t){
+    if (!trackUrl) return;
+    let d = null, gone = false;
+    try {
+      const r = await fetch(`${trackUrl}?id=${encodeURIComponent(t.id)}&k=${encodeURIComponent(t.k)}`);
+      if (r.status === 404) gone = true; else d = await r.json();
+    } catch(e) {}
+    if (gone) return trackHide();
+    if (d && d.ok) {
+      if (d.status === 'taken') {
+        const c = d.courier || {}, links = [];
+        if (/^[A-Za-z0-9_]{4,32}$/.test(c.username || '')) links.push({href:'https://t.me/' + c.username, text:'Написать в Telegram'});
+        const digits = String(c.phone || '').replace(/\D/g, '');
+        if (/^7\d{10}$/.test(digits)) links.push({href:'tel:+' + digits, text:'Позвонить ' + c.phone});
+        trackShow('Курьер взял ваш заказ',
+          links.length ? `Курьер: ${c.name || 'курьер'}. Свяжитесь с ним в любой момент.` : `Курьер ${c.name || ''} свяжется с вами сам по вашему контакту.`, links);
+      } else if (d.status === 'done') {
+        trackShow('Заказ выполнен', 'Спасибо, что выбрали РядомGo!'); trackSave(null); return;
+      } else if (d.status === 'canceled') {
+        trackShow('Заказ отменён', 'Если это ошибка, напишите нам в Telegram.', [{href:BUSINESS_TG_LINK, text:'Написать в Telegram'}]); trackSave(null); return;
+      } else {
+        trackShow(`Заявка №${t.id} принята`, 'Ищем курьера. Когда заказ возьмут, здесь появятся его контакты.');
+      }
+    }
+    trackTimer = setTimeout(() => trackOnce(t), TRACK_MS);
+  }
+  function trackStart(t){ if (!trackUrl) return; trackSave(t); clearTimeout(trackTimer); trackOnce(t); }
+  $('#trClose').addEventListener('click', trackHide);
+
+  let sending = false, pendingId = null, pendingKey = null;
   go.addEventListener('click', async () => {
     if (sending) return;
     formErr.style.display = 'none';
@@ -597,14 +656,15 @@ const WORK_HOURS         = [10, 21];
     try { if (Date.now() - (+localStorage.getItem('rg_last') || 0) < 60000) return fail('Заявка уже отправлена. Подождите минуту перед новой.'); } catch(e) {}
 
     sending = true; go.disabled = true; go.classList.add('load'); goText.textContent = 'Отправляем...';
-    if (!pendingId) pendingId = newId();
-    const order = {id:pendingId, createdAt:new Date().toISOString(), status:'new', source:'web',
+    if (!pendingId) { pendingId = newId(); pendingKey = newKey(); }
+    const order = {id:pendingId, k:pendingKey, createdAt:new Date().toISOString(), status:'new', source:'web',
       type:val('type'), route:val('route'), price:+price(), maxKg:+$('input[name=route]:checked').dataset.maxkg, contactUnlocked:true,
       from:g('from'), to:g('to'), note:g('note'), contact:g('contact')};
     try {
       await deliver(order);
       try { localStorage.setItem('rg_last', String(Date.now())); localStorage.setItem('rg_prof', JSON.stringify({to:order.to, contact:order.contact})); } catch(e) {}
-      pendingId = null;
+      pendingId = null; pendingKey = null;
+      trackStart({id:order.id, k:order.k, t:Date.now()});
       openDone(order.id);
       $('#form').reset();
       $$('.invalid').forEach(el => el.classList.remove('invalid'));
@@ -627,6 +687,7 @@ const WORK_HOURS         = [10, 21];
 
   upd();
   pollStatus(); setInterval(pollStatus, 60000);
+  const t0 = trackLoad(); if (t0) trackOnce(t0);
 })();
 </script>
 </body>
